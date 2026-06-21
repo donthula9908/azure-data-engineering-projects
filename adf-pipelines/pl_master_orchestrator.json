@@ -1,0 +1,159 @@
+{
+    "name": "pl_master_orchestrator",
+    "properties": {
+        "description": "Master orchestration pipeline — triggers Bronze → Silver → Gold pipeline sequence with dependency checks and failure alerting.",
+        "activities": [
+            {
+                "name": "act_ingest_bronze",
+                "type": "ExecutePipeline",
+                "dependsOn": [],
+                "userProperties": [],
+                "typeProperties": {
+                    "pipeline": {
+                        "referenceName": "pl_ingest_sql_to_bronze",
+                        "type": "PipelineReference"
+                    },
+                    "waitOnCompletion": true,
+                    "parameters": {
+                        "watermark_date": {
+                            "value": "@pipeline().parameters.execution_date",
+                            "type": "Expression"
+                        }
+                    }
+                }
+            },
+            {
+                "name": "act_check_bronze_row_count",
+                "type": "Lookup",
+                "dependsOn": [
+                    {
+                        "activity": "act_ingest_bronze",
+                        "dependencyConditions": ["Succeeded"]
+                    }
+                ],
+                "policy": {
+                    "timeout": "0.00:05:00",
+                    "retry": 0,
+                    "retryIntervalInSeconds": 30
+                },
+                "typeProperties": {
+                    "source": {
+                        "type": "AzureDatabricksSource",
+                        "query": "SELECT COUNT(*) AS row_count FROM bronze.sales_orders WHERE _ingestion_date = '@{pipeline().parameters.execution_date}'"
+                    },
+                    "dataset": {
+                        "referenceName": "ds_databricks_query",
+                        "type": "DatasetReference"
+                    }
+                }
+            },
+            {
+                "name": "act_validate_bronze_count",
+                "type": "IfCondition",
+                "dependsOn": [
+                    {
+                        "activity": "act_check_bronze_row_count",
+                        "dependencyConditions": ["Succeeded"]
+                    }
+                ],
+                "typeProperties": {
+                    "expression": {
+                        "value": "@greater(activity('act_check_bronze_row_count').output.firstRow.row_count, 0)",
+                        "type": "Expression"
+                    },
+                    "ifTrueActivities": [
+                        {
+                            "name": "act_run_silver_transformations",
+                            "type": "DatabricksNotebook",
+                            "dependsOn": [],
+                            "typeProperties": {
+                                "notebookPath": "/pipelines/silver/run_silver_pipeline",
+                                "baseParameters": {
+                                    "execution_date": {
+                                        "value": "@pipeline().parameters.execution_date",
+                                        "type": "Expression"
+                                    },
+                                    "bronze_path": "/mnt/datalake/bronze",
+                                    "silver_path": "/mnt/datalake/silver"
+                                }
+                            },
+                            "linkedServiceName": {
+                                "referenceName": "ls_databricks",
+                                "type": "LinkedServiceReference"
+                            }
+                        }
+                    ],
+                    "ifFalseActivities": [
+                        {
+                            "name": "act_alert_empty_bronze",
+                            "type": "WebActivity",
+                            "dependsOn": [],
+                            "typeProperties": {
+                                "url": "@pipeline().parameters.teams_webhook_url",
+                                "method": "POST",
+                                "body": {
+                                    "value": "{\"text\": \"⚠️ WARNING: Bronze layer has 0 rows for @{pipeline().parameters.execution_date}. Silver/Gold pipelines skipped.\"}",
+                                    "type": "Expression"
+                                }
+                            }
+                        }
+                    ]
+                }
+            },
+            {
+                "name": "act_run_gold_layer",
+                "type": "DatabricksNotebook",
+                "dependsOn": [
+                    {
+                        "activity": "act_validate_bronze_count",
+                        "dependencyConditions": ["Succeeded"]
+                    }
+                ],
+                "typeProperties": {
+                    "notebookPath": "/pipelines/gold/run_gold_pipeline",
+                    "baseParameters": {
+                        "execution_date": {
+                            "value": "@pipeline().parameters.execution_date",
+                            "type": "Expression"
+                        },
+                        "silver_path": "/mnt/datalake/silver",
+                        "gold_path": "/mnt/datalake/gold"
+                    }
+                },
+                "linkedServiceName": {
+                    "referenceName": "ls_databricks",
+                    "type": "LinkedServiceReference"
+                }
+            },
+            {
+                "name": "act_success_notification",
+                "type": "WebActivity",
+                "dependsOn": [
+                    {
+                        "activity": "act_run_gold_layer",
+                        "dependencyConditions": ["Succeeded"]
+                    }
+                ],
+                "typeProperties": {
+                    "url": "@pipeline().parameters.teams_webhook_url",
+                    "method": "POST",
+                    "body": {
+                        "value": "{\"text\": \"✅ Pipeline SUCCESS — execution_date: @{pipeline().parameters.execution_date} | Duration: @{pipeline().Duration}\"}",
+                        "type": "Expression"
+                    }
+                }
+            }
+        ],
+        "parameters": {
+            "execution_date": {
+                "type": "String",
+                "defaultValue": "@utcnow('yyyy-MM-dd')"
+            },
+            "teams_webhook_url": {
+                "type": "String"
+            }
+        },
+        "annotations": ["orchestration", "master", "bronze-silver-gold"],
+        "lastPublishTime": "2024-11-15T00:00:00Z"
+    }
+}

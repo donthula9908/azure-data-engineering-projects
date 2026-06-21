@@ -1,0 +1,64 @@
+# Pipeline configuration — all environment-specific values are injected
+# by ADF parameters or Databricks cluster env vars at runtime.
+# Never commit secrets here — use Azure Key Vault references.
+
+environment: "prod"
+
+storage:
+  adls_account: "yourstorage"
+  adls_container: "datalake"
+  bronze_path: "abfss://datalake@yourstorage.dfs.core.windows.net/bronze"
+  silver_path: "abfss://datalake@yourstorage.dfs.core.windows.net/silver"
+  gold_path: "abfss://datalake@yourstorage.dfs.core.windows.net/gold"
+  checkpoint_base: "abfss://datalake@yourstorage.dfs.core.windows.net/_checkpoints"
+  dq_log_path: "abfss://datalake@yourstorage.dfs.core.windows.net/silver/_dq_log"
+
+databricks:
+  workspace_url: "https://adb-xxxx.azuredatabricks.net"
+  cluster_policy: "job_cluster_policy_v2"
+  spark_conf:
+    spark.sql.extensions: "io.delta.sql.DeltaSparkSessionExtension"
+    spark.sql.catalog.spark_catalog: "org.apache.spark.sql.delta.catalog.DeltaCatalog"
+    spark.databricks.delta.preview.enabled: "true"
+    spark.sql.shuffle.partitions: "200"
+
+unity_catalog:
+  metastore: "retail-metastore"
+  catalog_dev: "retail_dev"
+  catalog_prod: "retail_prod"
+  storage_credential: "uc_storage_credential"
+
+sources:
+  sql_server:
+    driver: "com.microsoft.sqlserver.jdbc.SQLServerDriver"
+    fetch_size: 10000
+    num_partitions: 8
+    tables:
+      - name: "dbo.SalesOrders"
+        watermark_column: "ModifiedDate"
+        partition_column: "SalesOrderID"
+        lower_bound: 1
+        upper_bound: 10000000
+      - name: "dbo.Customers"
+        watermark_column: "ModifiedDate"
+        partition_column: "CustomerID"
+        lower_bound: 1
+        upper_bound: 5000000
+
+  event_hub:
+    consumer_group: "$Default"
+    max_events_per_trigger: 100000
+    starting_position: "latest"
+    topics:
+      - "sales-events"
+      - "inventory-events"
+
+quality:
+  default_severity: "error"
+  alert_channel: "teams"
+  sla_breach_threshold_minutes: 60
+
+monitoring:
+  log_analytics_workspace: "your-log-analytics-workspace-id"
+  alert_email: "ndonthula3@gmail.com"
+  teams_webhook_env_var: "TEAMS_WEBHOOK_URL"
